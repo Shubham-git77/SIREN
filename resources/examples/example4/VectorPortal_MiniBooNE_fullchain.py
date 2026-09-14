@@ -107,8 +107,33 @@ _BENCH = {
     # photon, so eps*e couples to e and mu alike -- unlike the (pseudo)scalar,
     # where the paper sets g_e = 0 and only muon channels count. Tuning this on
     # muon channels alone left it 2.49x high.
+    #
+    # STALE CALIBRATION (2026-08-30). This split was tuned on the PRE-2026-08-29
+    # engine, where it predicted 543.9 events at m_V2 = 200 MeV against a measured
+    # excess of 533.9 -- agreement to 1.9%, which is why the fixed-mass fit
+    # returned A_hat = 1.03. It is a CALIBRATION, not a derivation: Table I fixes
+    # only the product P, and at fixed P the rate goes as 1/alpha_D, so the split
+    # is a free knob that was set to match the excess.
+    # After the measured e-like efficiency, the <10 deg pair cut and the
+    # nucleon-limit upscatter, the same split predicts 117.9 events, so it now
+    # UNDERSHOOTS the excess by A_hat = 4.55 and no longer reproduces it.
+    # Restoring the match at the paper's P = 1.3e-7 needs
+    #     alpha_D 2.2288e-3 -> 4.898e-4,  eps1 = eps2 7.637e-3 -> 1.629e-2
+    # (2.13x the mixing, which worsens the NA64 tension, see the profile scan).
+    # Deliberately NOT applied: re-tuning it here would rebuild the same
+    # circularity. Use it as the fixed anchor it is, and read A_hat as the answer.
     "tableI_fit":   dict(eps1=7.637e-3, eps2=7.637e-3, alpha_D=2.2288e-3),
     "tableI_aD0.5": dict(eps1=7e-5,     eps2=3.7143e-3, alpha_D=0.5),
+    # The paper's OWN fully-specified single-mediator point, read off its
+    # bounds discussion: "(eps1, g'_1^2/4pi) ~= (6.0e-5, 1) for the
+    # single-mediator scenario". With eps2 = eps1 and g'_2 -> g'_1 (Table I
+    # caption) this gives P = eps1^2 * alpha_D = 3.6e-9 EXACTLY the Table I
+    # single-mediator entry. That makes it the only vector point in the paper
+    # where the fitted product and a bound-satisfying coupling set are the SAME
+    # point -- for the double-mediator row the quoted (7e-5, 1e-4, 0.5) gives
+    # P = 3.5e-9, not the Table I 1.3e-7. So the single row is the one place the
+    # alpha_D degeneracy is closed and an absolute rate can be checked.
+    "paper_single": dict(eps1=6.0e-5,   eps2=6.0e-5,    alpha_D=1.0),
     "tableII_safe": dict(eps1=7e-5,     eps2=1e-4,      alpha_D=0.5),
 }
 if VECTOR_BENCHMARK not in _BENCH:
@@ -217,10 +242,18 @@ def build_onshell_models(parent_pdg, m_meson, m_lepton, lepton_pdg, nu_pdg):
         pdgid_neutrino=nu_pdg, pdgid_mediator=5922)   # validated vector ME
     v1_to_chi = _VP.DarkPhotonToChiDecay(
         M_V1, M_CHI, G_D, pdgid_V1=5922, pdgid_chi=5917)
+    # NUCLEON limit, not coherent-nucleus. Dutta-Kim, Table I caption: "we fit the
+    # data in the limit of nucleon (nucleus) scattering for the double-mediator
+    # scenario (the others)" -- at m_V2 = 200 MeV the momentum transfer is past the
+    # point where carbon recoils coherently. Running this coherently (the old
+    # default) understates the chi' deflection and so the e+e- angular spread.
+    # SBND/ICARUS are deliberately left coherent for now; changing them moves those
+    # rates too and is a separate decision.
     upscatter = _VP.VectorPortalUpscatteringXS(
         M_CHI, M_CHI_PRIME, M_V2, G_D, EPSILON_2,
         pdgid_chi=5917, pdgid_chi_prime=5918,
-        nuclear_pdgid=1000060120, nuclear_mass=M_CARBON12, A=12, Z=6)  # C12
+        nuclear_pdgid=1000060120, nuclear_mass=M_CARBON12, A=12, Z=6,  # C12
+        scattering_regime=os.environ.get("UPS_REGIME", "incoherent"))
     chi_prime_decay = _VP.ChiPrimeDecay(
         M_CHI, M_CHI_PRIME, M_V1, G_D,
         pdgid_chi_prime=5918, pdgid_chi=5917, pdgid_V1=5923)

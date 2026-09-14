@@ -592,7 +592,7 @@ def run_channel(name, dk2nu_data, detector_model, n_events=events_to_inject, deb
         if obs is None:
             continue
         E_vis = obs[0]
-        # Absolute normalization: C-R calibration × delivered NuMI POT × efficiency.
+        # Absolute normalization: C-R calibration × delivered BNB POT × efficiency.
         w_abs = w * CALIB_SCALAR * ICARUS_POT * detection_efficiency(E_vis)
         if not np.isfinite(w_abs) or w_abs <= 0:
             continue

@@ -16,6 +16,7 @@ Vector (double-med.)  : meson -> l nu V1 ; V1 -> chi chi ; chi N -> chi' N
 Each routine returns per-hit (E_vis [GeV], weight [events at the given POT]).
 """
 import math
+import os
 import numpy as np
 
 # SBND geometry (BNB frame, metres) + liquid-argon target
@@ -73,17 +74,130 @@ def eff_vec(E):
     return np.where(E >= 0.140, e, 0.0)
 
 # --- (mb, vector e+e-) MiniBooNE electron-like (nu_e) efficiency --------------
-# The vector signal is a collimated e+e- pair (opening ~3 deg << the paper's 10 deg
-# acceptance) that MiniBooNE reconstructs as a SINGLE electron-like ring -- Dutta &
-# Kim (2110.11944): "the two Cherenkov rings ... overlap and appear single-ring-like".
-# It is therefore selected with MiniBooNE's nu_e / electron-like efficiency (~0.20,
-# Patterson 2009 NIM A; Wang 2015), NOT the single-photon curve eff_vec used for the
-# scalar/pseudo GENUINE single photon.  Flat representative value; refine with the
-# Patterson/Wang energy-dependent curve if needed.
-EFF_ELIKE = 0.20
+# The vector signal is a collimated e+e- pair that MiniBooNE reconstructs as a
+# SINGLE electron-like ring -- Dutta & Kim (2110.11944): "the two Cherenkov rings
+# ... overlap and appear single-ring-like".
+#
+# CORRECTED 2026-08-29: this was a FLAT 0.20, self-flagged in its own comment as a
+# "representative value ... refine with the Patterson/Wang energy-dependent curve".
+# Dutta-Kim state they adopt "energy-dependent detection efficiencies [76, 77]",
+# where [77] is Wang/Alvarez-Ruso/Nieves arXiv:1407.6060 -- whose Fig.2 efficiency
+# is the SAME official MiniBooNE 2012 release table (eg_effs.csv) already tabulated
+# above as _EE/_EF, and that table is efficiency vs generated GAMMA-OR-ELECTRON
+# energy, so it applies to an electron-like ring exactly as it does to a photon.
+# There is therefore no separate curve to invent: e-like uses the measured one.
+# The flat 0.20 was also ~2x too high over 0.15-1 GeV, where the table runs
+# 0.089-0.135.
+#
+# EFF_ELIKE_FLAT reproduces the old behaviour for back-comparison only.
+EFF_ELIKE_FLAT = None        # set to 0.20 to restore the pre-2026-08-29 placeholder
 def eff_elike(E):
     E = np.asarray(E, float)
-    return np.where(E >= 0.140, EFF_ELIKE, 0.0)
+    if EFF_ELIKE_FLAT is not None:
+        return np.where(E >= 0.140, EFF_ELIKE_FLAT, 0.0)
+    return eff_vec(E)        # measured gamma/electron curve, energy-dependent
+
+
+# --- (mb) MiniBooNE DETECTOR RESOLUTION -------------------------------------
+# Until 2026-09-13 no smearing was applied anywhere: truth-level E_vis and
+# cos(theta) were compared directly against MiniBooNE's RECONSTRUCTED data.
+# Dutta-Kim do not smear either (their entire detector treatment is one sentence:
+# a 140 MeV threshold, a <10 deg pair cut, and cited efficiencies), so the
+# comparison against their bands is consistent either way -- but the comparison
+# against MEASURED data was not.
+#
+# SOURCE, and it is a real measurement rather than an assumption: Patterson,
+# Laird, Liu, Meyers, Stancu & Tanaka, Nucl. Instrum. Meth. A 608, 206 (2009),
+# arXiv:0902.2222 -- MiniBooNE's own extended-track reconstruction paper, which
+# is reference [76] of Dutta-Kim arXiv:2110.11944 (v3 numbering). Section 7,
+# "Typical performance numbers for nu_e CCQE events: 20 cm vertex resolution,
+# 12% kinetic energy resolution, and 4 deg angular resolution."
+#
+# WHICH CURVE APPLIES TO WHICH SIGNAL:
+#   vector        -> the e+e- pair is reconstructed as ONE electron-like ring, so
+#                    the nu_e CCQE numbers above are the right ones.
+#   scalar/pseudo -> a single photon. Patterson Fig. 18/21 show the photon
+#                    direction error degrading at low energy (the NC pi0 curve
+#                    runs to ~10-14 deg below a few hundred MeV) because a
+#                    low-energy shower gives little directional information.
+#                    PHOTON_THETA_LOWE captures that as a mild 1/sqrt(E) rise on
+#                    the same 4 deg base; it is an interpolation of their figure,
+#                    not a quoted number, and is flagged as such.
+#
+# Measured effect, so this is not taken on faith: an angular smearing of up to
+# 10 deg moves the forward fraction by at most 8 points against a ~40 point
+# discrepancy, and an energy resolution of up to 15%/sqrt(E) moves the fitted
+# coupling by under 3%. Smearing is therefore a correctness improvement, not a
+# rescue -- it does not close the angular gap.
+MB_SMEAR      = os.environ.get("MB_SMEAR", "1") == "1"   # on by default
+MB_E_RES      = float(os.environ.get("MB_E_RES", "0.12"))   # fractional, nu_e CCQE
+MB_THETA_RES  = float(os.environ.get("MB_THETA_RES", "4.0"))  # deg, nu_e CCQE
+PHOTON_THETA_LOWE = float(os.environ.get("MB_PHOTON_THETA_LOWE", "1.0"))
+PHOTON_E_PIVOT    = 0.400   # GeV, where the photon angular term equals the base
+
+
+def mb_theta_res_deg(E, kind="elike"):
+    """Angular resolution [deg] vs energy for a MiniBooNE-reconstructed object."""
+    E = np.asarray(E, float)
+    if kind == "elike":
+        return np.full_like(E, MB_THETA_RES)
+    # photon: 4 deg base with a 1/sqrt(E) low-energy rise (Patterson Fig. 18/21)
+    return MB_THETA_RES * (1.0 + PHOTON_THETA_LOWE *
+                           (np.sqrt(PHOTON_E_PIVOT / np.maximum(E, 0.02)) - 1.0))
+
+
+def mb_smear(E, cos_t, rng, kind="elike"):
+    """Apply MiniBooNE energy and angular resolution to (E_vis, cos theta).
+
+    The angle is smeared as a POLAR deflection about the particle's own axis with
+    a uniform azimuth -- the correct way to blur a direction. Adding Gaussian
+    noise to cos(theta) directly is wrong near cos = 1, where the Jacobian
+    diverges and the forward peak lives.
+    Returns (E_reco, cos_reco); energies are floored at zero.
+    """
+    E = np.asarray(E, float); cos_t = np.asarray(cos_t, float)
+    if not MB_SMEAR or E.size == 0:
+        return E, cos_t
+    E_r = np.maximum(E * (1.0 + MB_E_RES * rng.standard_normal(E.shape)), 0.0)
+    th = np.arccos(np.clip(cos_t, -1.0, 1.0))
+    a = np.radians(mb_theta_res_deg(E, kind)) * rng.standard_normal(E.shape)
+    ph = rng.uniform(0.0, 2.0 * math.pi, E.shape)
+    c = (np.cos(th) * np.cos(a) + np.sin(th) * np.sin(a) * np.cos(ph))
+    return E_r, np.clip(c, -1.0, 1.0)
+
+
+# --- (mb, vector) e+e- pair angular separation --------------------------------
+# Dutta-Kim adopt "a <10 deg angular separation for e+e- pairs" as part of the
+# MiniBooNE selection: a wider pair resolves into two Cherenkov rings and fails the
+# single-ring nu_e CCQE cut. This is a REAL cut with a real efficiency, not a
+# formality -- for a two-body V1 -> e+e- decay the MINIMUM lab opening angle is
+# 2*arctan(1/(gamma*beta)), which at E_V1 = 250 MeV and m_V1 = 17 MeV (gamma = 14.7)
+# is already 7.8 deg. Asymmetric decays open much wider. So the cut selects a band
+# of near-symmetric decays and its acceptance must be SIMULATED, which is what
+# pair_separation does; the code previously assumed 100% acceptance while asserting
+# an opening of "~3 deg".
+PAIR_SEP_MAX_DEG = 10.0
+
+def pair_separation(E_V1, dV1, m_V1, rng):
+    """Simulate V1 -> e+e- and return (opening_angle_deg, reco_direction).
+
+    Isotropic in the V1 rest frame, where each electron has E* = p* = m_V1/2
+    (m_e is negligible at these energies). The reconstructed direction is the
+    ENERGY-WEIGHTED sum of the two tracks -- what a merged Cherenkov ring gives.
+    """
+    E_V1 = np.asarray(E_V1, float)
+    p_V1 = np.sqrt(np.maximum(E_V1 ** 2 - m_V1 ** 2, 0.0))
+    xc, yc = basis(dV1)
+    Es = 0.5 * m_V1
+    c = rng.uniform(-1.0, 1.0, E_V1.shape)
+    az = rng.uniform(0.0, 2.0 * math.pi, E_V1.shape)
+    E1, d1 = boost(E_V1, p_V1, dV1, xc, yc, Es, Es, c, az)
+    E2, d2 = boost(E_V1, p_V1, dV1, xc, yc, Es, Es, -c, az + math.pi)
+    cosop = np.clip(np.sum(d1 * d2, axis=1), -1.0, 1.0)
+    prec = E1[:, None] * d1 + E2[:, None] * d2
+    n = np.linalg.norm(prec, axis=1)
+    n = np.where(n > 0, n, 1.0)
+    return np.degrees(np.arccos(cosop)), prec / n[:, None]
 
 # --- (lartpc) SBND liquid-argon EM-shower efficiency -------------------------
 # Two factors, kept separate and transparent:
@@ -98,19 +212,81 @@ def eff_elike(E):
 #      flagged as such and refinable the moment SBND publishes its own MC.
 X0_LAR      = 14.0                    # cm, LAr radiation length
 LAMBDA_CONV = (9.0 / 7.0) * X0_LAR    # cm, photon pair-conversion m.f.p. = 18.0 cm
-CONT_MARGIN = 0.25                    # m, shower-containment inset per active wall
-RECO_PLATEAU = 0.90                   # generic-LAr contained-shower reco plateau
-RECO_E50     = 0.050                  # GeV, 50% reco turn-on point
-RECO_W       = 0.015                  # GeV, turn-on width
-RECO_ETHR    = 0.030                  # GeV, hard reco threshold
+EC_LAR      = 0.032                   # GeV, critical energy in argon, 610 MeV/(Z+1.24)
+CONT_MARGIN = float(os.environ.get("LAR_CONT_MARGIN", "0.25"))   # m, inset per wall
 
-def reco_turnon(E):
+# --- (lartpc) the reco turn-on is a DETECTOR PARAMETER, not a computed quantity --
+# Everything above is physics we can compute: X0 and the conversion mean free path
+# are properties of argon, and the containment inset is checked against the shower
+# depth t_max = X0 ln(E/Ec), which at 200 MeV is 26 cm -- i.e. the 25 cm default is
+# about right for our spectra, too tight only above ~1 GeV.
+#
+# The turn-on is different in kind. It encodes wire signal-to-noise, hit finding
+# and shower clustering, and it cannot be derived from first principles here; it
+# has to come from a detector MC or a published selection. The values below are a
+# GENERIC-LAr placeholder, not an SBND or ICARUS measurement.
+#
+# WHY THIS MATTERS, measured 2026-09-13 rather than asserted: the SCALAR rate is
+# dominated by it. Moving E50 from 50 to 150 MeV multiplies the SBND/ICARUS scalar
+# rate by 0.35, because 67% of scalar events sit below 150 MeV. The pseudoscalar
+# (10.7% below 150 MeV) moves by 0.89 and the vector by 0.74. So the scalar SBN
+# prediction is currently a statement about this placeholder as much as about the
+# model, and it must be quoted with a band -- see reco_turnon_band().
+#
+# All four are environment-overridable so the systematic can be scanned without
+# editing code, and so a published curve can replace them when one is adopted.
+RECO_PLATEAU = float(os.environ.get("LAR_RECO_PLATEAU", "0.90"))  # contained-shower plateau
+RECO_E50     = float(os.environ.get("LAR_RECO_E50",     "0.050")) # GeV, 50% point
+RECO_W       = float(os.environ.get("LAR_RECO_W",       "0.015")) # GeV, turn-on width
+RECO_ETHR    = float(os.environ.get("LAR_RECO_ETHR",    "0.030")) # GeV, hard threshold
+
+# Range to quote the systematic over. The low variant is an optimistic selection
+# (threshold near the single-pair limit); the high variant is a conservative one in
+# which showers are only reliably clustered above ~150 MeV. Neither is measured.
+RECO_BAND = {
+    "optimistic":  dict(plateau=0.95, e50=0.030, w=0.010, ethr=0.020),
+    "default":     dict(plateau=RECO_PLATEAU, e50=RECO_E50, w=RECO_W, ethr=RECO_ETHR),
+    "conservative":dict(plateau=0.70, e50=0.150, w=0.040, ethr=0.060),
+}
+
+
+def reco_turnon(E, plateau=None, e50=None, w=None, ethr=None):
     """Generic-LArTPC EM-shower reconstruction efficiency vs shower energy.
-    Smooth threshold turn-on to a contained-shower plateau.  Medium-driven
-    (same LAr for SBND/MicroBooNE/ICARUS); refine with SBND MC when available."""
+
+    Smooth threshold turn-on to a contained-shower plateau. Medium-driven (the
+    same LAr and wire readout for SBND/MicroBooNE/ICARUS), NOT an SBND or ICARUS
+    selection efficiency. Pass explicit parameters, or set the LAR_RECO_*
+    environment variables, to vary it; see RECO_BAND for the quoted range.
+    """
     E = np.asarray(E, float)
-    val = RECO_PLATEAU / (1.0 + np.exp(-(E - RECO_E50) / RECO_W))
-    return np.where(E >= RECO_ETHR, val, 0.0)
+    plateau = RECO_PLATEAU if plateau is None else plateau
+    e50     = RECO_E50     if e50     is None else e50
+    w       = RECO_W       if w       is None else w
+    ethr    = RECO_ETHR    if ethr    is None else ethr
+    val = plateau / (1.0 + np.exp(-(E - e50) / w))
+    return np.where(E >= ethr, val, 0.0)
+
+
+def reco_turnon_band(E):
+    """(optimistic, default, conservative) turn-on curves at the same energies.
+
+    Use to propagate the LArTPC efficiency systematic: the ratio of the rates
+    obtained with the three curves is the band that belongs on any SBN number.
+    """
+    return tuple(reco_turnon(E, **{k: v for k, v in p.items()})
+                 for p in (RECO_BAND["optimistic"], RECO_BAND["default"],
+                           RECO_BAND["conservative"]))
+
+
+def shower_depth(E):
+    """Longitudinal shower maximum t_max = X0 ln(E/Ec) [cm], floored at one X0.
+
+    Diagnostic for whether CONT_MARGIN is adequate: 16 cm at 100 MeV, 26 cm at
+    200 MeV, 48 cm at 1 GeV against the 25 cm default inset.
+    """
+    E = np.asarray(E, float)
+    return X0_LAR * np.maximum(np.log(np.maximum(E, EC_LAR) / EC_LAR), 1.0)
+
 
 def ray_box_enter_exit(v, d, center, half):
     """Enter/exit ray parameters (t) for an axis-aligned box; hit mask."""
@@ -139,6 +315,18 @@ def ray_sphere_chord(v, d, center, R):
 # coords and R_OIL / MINIBOONE_POT are read from the loaded MiniBooNE script.
 N_C = 3.63e22                              # carbon nuclei / cm^3 in oil
 
+def _upscatter_angles(ups):
+    """The module that defines `ups`, if it provides the deflection sampler.
+
+    VectorPortal.py is loaded through siren's load_module machinery under a name
+    AnalyticRate cannot import directly, so it is reached through the object.
+    Returns None on an older VectorPortal, leaving the chain un-rotated.
+    """
+    import sys as _sys
+    m = _sys.modules.get(type(ups).__module__)
+    return m if (m is not None and hasattr(m, "sample_upscatter_cos")) else None
+
+
 def analytic_sp_mb(SMB, name, n_dec=200, seed=7, eff_mode="mb", return_cos=False, meson_fn=None):
     """MiniBooNE single-photon analog of analytic_sp (sphere geometry, carbon,
     MINIBOONE_POT, MiniBooNE selection eff).  Same production/scatter physics as
@@ -161,6 +349,7 @@ def analytic_sp_mb(SMB, name, n_dec=200, seed=7, eff_mode="mb", return_cos=False
     st = np.array([dp.total_xsec(float(e)) for e in Et])
     xc, yc = basis(dirK); prefm = w * POT * br
     rng = np.random.default_rng(seed); Eh, Wh, Ch = [], [], []
+    _srng = np.random.default_rng(seed + 5000)   # detector resolution only
     for _ in range(n_dec):
         u = rng.random(nK); Es = np.interp(u, cdf, Eg); ps = np.sqrt(np.maximum(Es**2 - m_phi**2, 0))
         c = rng.uniform(-1, 1, nK); az = rng.uniform(0, 2 * math.pi, nK)
@@ -168,7 +357,13 @@ def analytic_sp_mb(SMB, name, n_dec=200, seed=7, eff_mode="mb", return_cos=False
         chord = ray_sphere_chord(v, dph, DETc, R) * 100.0
         eff = np.ones_like(El) if eff_mode == "raw" else eff_vec(El)   # 'mb' = MiniBooNE sel.
         wd = prefm * np.interp(El, Et, st) * N_C * chord * eff / n_dec
-        m = wd > 0; Eh.append(El[m]); Wh.append(wd[m]); Ch.append(dph[m, 2])
+        m = wd > 0
+        # Efficiency is applied at TRUE energy (the released curve is vs generated
+        # gamma/electron energy); the detector resolution is folded in AFTER, which
+        # is the correct forward-fold order R * eps. The private rng leaves the
+        # weight stream bit-identical to the unsmeared chain.
+        E_out, c_out = mb_smear(El[m], dph[m, 2], _srng, kind="photon")
+        Eh.append(E_out); Wh.append(wd[m]); Ch.append(c_out)
     if return_cos:
         return np.concatenate(Eh), np.concatenate(Wh), np.concatenate(Ch)
     return np.concatenate(Eh), np.concatenate(Wh)
@@ -205,6 +400,9 @@ def analytic_vec_mb(SMB, name, n_dec=200, seed=7, eff_mode="mb", return_cos=Fals
     E_Vs = (m_cp**2 + m_V1**2 - m_chi**2) / (2 * m_cp); p_Vs = math.sqrt(max(E_Vs**2 - m_V1**2, 0))
     xcK, ycK = basis(dirK); prefm = w * POT * br
     rng = np.random.default_rng(seed); Eh, Wh, Ch = [], [], []
+    _arng = np.random.default_rng(seed + 1000)   # angles only; see dcp below
+    _prng = np.random.default_rng(seed + 2000)   # e+e- pair decay; see sep below
+    _srng = np.random.default_rng(seed + 5000)   # detector resolution only
     for _ in range(n_dec):
         u = rng.random(nK); EsV = np.interp(u, cdf, Eg); psV = np.sqrt(np.maximum(EsV**2 - m_V1**2, 0))
         cV = rng.uniform(-1, 1, nK); azV = rng.uniform(0, 2 * math.pi, nK)
@@ -218,12 +416,33 @@ def analytic_vec_mb(SMB, name, n_dec=200, seed=7, eff_mode="mb", return_cos=Fals
             # true e+e- system direction via the chi'->chi V1_sig decay (E_vis
             # bit-identical to gp*(E_Vs+bp*p_Vs*cstar); see analytic_vec).
             E_cp = np.maximum(Ech, m_cp); p_cp = np.sqrt(np.maximum(E_cp**2 - m_cp**2, 0.0))
-            xcp, ycp = basis(dch)
             cstar = rng.uniform(-1, 1, nK); azstar = rng.uniform(0, 2 * math.pi, nK)
-            E_vis, dVis = boost(E_cp, p_cp, dch, xcp, ycp, E_Vs, p_Vs, cstar, azstar)
+            # The chi' leaves the upscatter DEFLECTED from the incoming chi, by an
+            # angle drawn from dsigma/dQ2 (median 21-34 deg at E_chi = 0.15-0.25
+            # GeV). Propagating it along dch instead collapses the whole e+e-
+            # angular distribution onto the beam axis. The draw uses a PRIVATE rng
+            # placed after cstar/azstar, so weights and E_vis stay bit-identical to
+            # the un-rotated chain -- E_vis depends only on E_cp and cstar, never
+            # on the direction.
+            dcp = dch
+            _VP = _upscatter_angles(ups) if return_cos else None
+            if _VP is not None:
+                dcp = _VP.rotate_by(dch, _VP.sample_upscatter_cos(ups, Ech, _arng), _arng)
+            xcp, ycp = basis(dcp)
+            E_vis, dVis = boost(E_cp, p_cp, dcp, xcp, ycp, E_Vs, p_Vs, cstar, azstar)
             eff = np.ones_like(E_vis) if eff_mode == "raw" else eff_elike(E_vis)  # 'mb' = MiniBooNE nu_e (e+e-)
-            wd = prefm * sig * N_C * chord * eff / n_dec
-            m = wd > 0; Eh.append(E_vis[m]); Wh.append(wd[m]); Ch.append(dVis[m, 2])
+            # Simulate V1_sig -> e+e- and APPLY Dutta-Kim's <10 deg pair-separation
+            # requirement, instead of assuming it is always satisfied. The observed
+            # direction is the energy-weighted pair direction (the merged ring), not
+            # the V1 direction. Private rng so the E_vis stream is untouched.
+            sep, dReco = pair_separation(E_vis, dVis, m_V1, _prng)
+            pair_ok = np.ones_like(E_vis) if eff_mode == "raw" else (
+                sep <= PAIR_SEP_MAX_DEG).astype(float)
+            wd = prefm * sig * N_C * chord * eff * pair_ok / n_dec
+            m = wd > 0
+            # the pair reconstructs as ONE electron-like ring -> nu_e CCQE resolution
+            E_out, c_out = mb_smear(E_vis[m], dReco[m, 2], _srng, kind="elike")
+            Eh.append(E_out); Wh.append(wd[m]); Ch.append(c_out)
     if return_cos:
         return np.concatenate(Eh), np.concatenate(Wh), np.concatenate(Ch)
     return np.concatenate(Eh), np.concatenate(Wh)
@@ -348,6 +567,14 @@ def analytic_vec(S, name, n_dec=400, seed=7, return_cos=False, eff_mode="mb",
     or (E_vis, weight, cos_theta_beam) of the upscattered visible system if return_cos.
     eff_mode in {'raw','mb','lartpc'}. For the e+e- final state 'lartpc' uses
     containment x reco (no photon-conversion term -- e+e- are charged/prompt).
+
+    NOTE: Dutta-Kim's "<10 deg angular separation for e+e- pairs", which
+    analytic_vec_mb applies, is DELIBERATELY NOT applied here. That cut exists
+    because MiniBooNE's Cherenkov ring imaging only accepts the pair when the two
+    rings merge into one electron-like ring. A LArTPC resolves the two tracks and
+    separates 1 vs 2 MIP by dE/dx, so a wide pair is signal there, not a veto.
+    Imposing it on SBND/ICARUS would throw away real events (it is a hard cut
+    below E_V1 = m_V1/tan(5 deg) ~ 194 MeV).
     det/pot/meson_fn default to SBND; pass ICARUS box center, ICARUS_POT and
     _mesons_dk2nu for the ICARUS path."""
     pdg, m_M, m_l, lpdg, nupdg, gsm = S.CHANNELS[name]
@@ -371,6 +598,7 @@ def analytic_vec(S, name, n_dec=400, seed=7, return_cos=False, eff_mode="mb",
     E_Vs = (m_cp**2 + m_V1**2 - m_chi**2) / (2 * m_cp); p_Vs = math.sqrt(max(E_Vs**2 - m_V1**2, 0))
     xcK, ycK = basis(dirK); prefm = w * POT * br
     rng = np.random.default_rng(seed); Eh, Wh, Ch = [], [], []
+    _arng = np.random.default_rng(seed + 1000)   # angles only; see dcp below
     for _ in range(n_dec):
         u = rng.random(nK); EsV = np.interp(u, cdf, Eg); psV = np.sqrt(np.maximum(EsV**2 - m_V1**2, 0))
         cV = rng.uniform(-1, 1, nK); azV = rng.uniform(0, 2 * math.pi, nK)
@@ -383,18 +611,26 @@ def analytic_vec(S, name, n_dec=400, seed=7, return_cos=False, eff_mode="mb",
             chord_m = np.where(hitb, texit - np.clip(tent, 0.0, None), 0.0)
             chord = chord_m * 100.0
             sig = np.where(Ech >= ups.Ethreshold, np.interp(Ech, Et, st, left=0, right=st[-1]), 0.0)
-            # chi' (mass m_cp) inherits the incoming-chi energy and direction in the
-            # coherent, forward upscatter (nuclear recoil negligible => chi' ~ dch,
-            # the small upscatter deflection is sub-dominant to the decay smearing
-            # below).  Its 2-body decay chi'->chi V1_sig is isotropic in the chi'
-            # rest frame; boosting the V1_sig 4-vector to the lab gives BOTH its
-            # energy (E_vis) and its TRUE direction -- the visible e+e- system
-            # points along V1_sig.  (E_vis here is bit-identical to the previous
-            # gp*(E_Vs+bp*p_Vs*cstar); only the direction is newly propagated.)
+            # chi' inherits the incoming-chi ENERGY (nuclear recoil is a sub-MeV
+            # correction) but NOT its direction: it leaves the upscatter deflected
+            # by an angle drawn from dsigma/dQ2. The old comment here called that
+            # deflection "sub-dominant to the decay smearing" -- measured 2026-08-30,
+            # it is the LARGER of the two (median 21 deg in the nucleon limit against
+            # ~8 deg for the chi'->chi V1 decay opening), and neglecting it is what
+            # collapsed the MiniBooNE angular distribution onto the beam axis.
+            # Its 2-body decay chi'->chi V1_sig is isotropic in the chi' rest frame;
+            # boosting V1_sig to the lab gives both E_vis and the visible e+e-
+            # direction. E_vis is unchanged by the rotation -- it depends only on
+            # E_cp and cstar -- so only the direction moves, and the private rng
+            # placed after cstar/azstar keeps the E_vis stream bit-identical.
             E_cp = np.maximum(Ech, m_cp); p_cp = np.sqrt(np.maximum(E_cp**2 - m_cp**2, 0.0))
-            xcp, ycp = basis(dch)
             cstar = rng.uniform(-1, 1, nK); azstar = rng.uniform(0, 2 * math.pi, nK)
-            E_vis, dVis = boost(E_cp, p_cp, dch, xcp, ycp, E_Vs, p_Vs, cstar, azstar)
+            dcp = dch
+            _VP = _upscatter_angles(ups) if return_cos else None
+            if _VP is not None:
+                dcp = _VP.rotate_by(dch, _VP.sample_upscatter_cos(ups, Ech, _arng), _arng)
+            xcp, ycp = basis(dcp)
+            E_vis, dVis = boost(E_cp, p_cp, dcp, xcp, ycp, E_Vs, p_Vs, cstar, azstar)
             if eff_mode == "lartpc":
                 # e+e- prompt & charged -> no conversion term; require the
                 # upscatter vertex in the fiducial box, times reco turn-on.
@@ -413,8 +649,41 @@ def analytic_vec(S, name, n_dec=400, seed=7, return_cos=False, eff_mode="mb",
     return np.concatenate(Eh), np.concatenate(Wh)
 
 
+def _primakoff_angles(dp):
+    """The module that defines `dp`, if it provides the photon-angle smearing.
+
+    Same reach-through-the-object trick as _upscatter_angles: DarkPrimakoff.py is
+    loaded by siren's load_module machinery under a name AnalyticRate cannot
+    import directly. Returns None on an older DarkPrimakoff, in which case the
+    mediator direction is reported unsmeared (and flagged by the caller).
+    """
+    import sys as _sys
+    m = _sys.modules.get(type(dp).__module__)
+    return m if (m is not None and hasattr(m, "smear_photon_beam")) else None
+
+
+def channel_list(S, mode="all"):
+    """Channel names for a portal config under a given coupling benchmark.
+
+    'all'  -- every channel in S.CHANNELS (K_e, K_mu, pi_e, pi_mu).
+    'muon' -- muon channels only. This is the Dutta-Kim benchmark for the
+              SCALAR and PSEUDOSCALAR portals: they set g_e = 0, so K_e / pi_e
+              produce nothing and including them inflates the rate. fig2_costheta
+              and the MiniBooNE fits have always selected on 'mu' in the name;
+              report_detector used to loop over S.CHANNELS unconditionally, which
+              is why its scalar/pseudo totals did not match the fits' own. The
+              VECTOR benchmark keeps all four channels (it couples through the
+              V1, not through a charged lepton Yukawa).
+    """
+    if mode in (None, "all"):
+        return list(S.CHANNELS)
+    if mode == "muon":
+        return [c for c in S.CHANNELS if "mu" in c]
+    raise ValueError("channels must be 'all' or 'muon'; got %r" % (mode,))
+
+
 def report_detector(S, label, detector, vector=False, n_dec=400, eff_mode=None,
-                    meson_fn=None):
+                    meson_fn=None, return_cos=False, channels=None, seed=7):
     """Authoritative analytic rate for ANY of the three detectors.
 
     report() above only ever handled SBND: it calls analytic_sp/analytic_vec,
@@ -432,10 +701,36 @@ def report_detector(S, label, detector, vector=False, n_dec=400, eff_mode=None,
     eff_mode defaults per detector: "mb" for MiniBooNE (its own Cherenkov
     selection curve) and "lartpc" for SBND/ICARUS (EM-shower efficiency), rather
     than silently applying the MiniBooNE curve to liquid argon.
+
+    return_cos (added 2026-08-30) returns {channel: (E_vis, weight, cos_theta)}
+    with cos_theta the direction of the OBSERVED particle wrt the beam, at EVERY
+    detector -- previously only the MiniBooNE analytic_*_mb entry points could
+    produce an angle at all, so SBND and ICARUS had no cos(theta) prediction and
+    fig2_costheta.py had to smear the mediator direction itself, outside the
+    engine. The two corrections that made the MiniBooNE angle physical are both
+    applied here for SBND/ICARUS as well:
+
+      scalar/pseudo : analytic_sp* returns the MEDIATOR direction, which is NOT
+                      what the detector sees. It is rotated by the sampled
+                      Dark-Primakoff opening angle (t drawn from dsigma/dt) to
+                      give the outgoing PHOTON -- DarkPrimakoff.smear_photon_beam,
+                      per channel because each channel carries its own dp.
+      vector        : the chi' deflection at the upscatter (drawn from
+                      dsigma/dQ2) is already applied inside analytic_vec* when
+                      return_cos is set, and the reported direction is the
+                      visible e+e- system. Without it the whole angular
+                      distribution collapses onto the beam axis.
+
+    channels: 'all' or 'muon' -- see channel_list(). Defaults to 'all' for the
+    vector and 'muon' for scalar/pseudo, matching the fits' own benchmark
+    (g_e = 0) instead of silently summing channels the benchmark switches off.
     """
     det = detector.lower()
     if eff_mode is None:
         eff_mode = "mb" if det == "miniboone" else "lartpc"
+    if channels is None:
+        channels = "all" if vector else "muon"
+    names = channel_list(S, channels)
 
     # Use the REAL dk2nu flux, not the synthetic BNBFlux sample. analytic_*'s
     # meson_fn=None falls back to _mesons (synthetic), and that is a 13x
@@ -446,39 +741,62 @@ def report_detector(S, label, detector, vector=False, n_dec=400, eff_mode=None,
     if meson_fn is None:
         meson_fn = _mesons_dk2nu
 
+    kw = dict(n_dec=n_dec, eff_mode=eff_mode, meson_fn=meson_fn,
+              return_cos=return_cos, seed=seed)
     if det == "miniboone":
         fn = analytic_vec_mb if vector else analytic_sp_mb
         pot = S.MINIBOONE_POT
-        call = lambda nm: fn(S, nm, n_dec=n_dec, eff_mode=eff_mode, meson_fn=meson_fn)
+        call = lambda nm: fn(S, nm, **kw)
     elif det == "sbnd":
         fn = analytic_vec if vector else analytic_sp
         pot = S.SBND_POT
-        call = lambda nm: fn(S, nm, n_dec=n_dec, eff_mode=eff_mode, meson_fn=meson_fn)
+        call = lambda nm: fn(S, nm, **kw)
     elif det == "icarus":
         fn = analytic_vec if vector else analytic_sp
         pot = S.ICARUS_POT
         centres = S.ICARUS_MODULE_CENTERS_BNB          # both cryostats
 
         def call(nm):
-            Es, ws = [], []
-            for c in centres:
-                E, w = fn(S, nm, n_dec=n_dec, eff_mode=eff_mode,
-                          det=np.asarray(c, float), pot=pot,
-                          meson_fn=_mesons_dk2nu)
-                Es.append(E); ws.append(w)
-            return np.concatenate(Es), np.concatenate(ws)
+            # The two cryostats are separate active volumes at the same z; a ray
+            # crossing one does not cross the other, so their yields ADD. Each is
+            # given its own seed so the two are independent samples rather than
+            # the same decay stream traced twice.
+            parts = None
+            for i, c in enumerate(centres):
+                out = fn(S, nm, det=np.asarray(c, float), pot=pot,
+                         **dict(kw, seed=seed + 100 * i))
+                parts = [[a] for a in out] if parts is None else \
+                        [acc + [a] for acc, a in zip(parts, out)]
+            return tuple(np.concatenate(a) for a in parts)
     else:
         raise ValueError("detector must be miniboone, sbnd or icarus; got %r" % detector)
 
     print("\n" + "=" * 66)
-    print("  AUTHORITATIVE ANALYTIC RATE  --  %s  (POT=%.3e, eff=%s)"
-          % (label, pot, eff_mode))
+    print("  AUTHORITATIVE ANALYTIC RATE  --  %s  (POT=%.3e, eff=%s, chans=%s)"
+          % (label, pot, eff_mode, ",".join(names)))
     print("  (validated sigma*N*chord; the SIREN directed sampler OVER-estimates)")
     print("=" * 66)
+    rng = np.random.default_rng(seed + 31337)          # photon smearing only
     res = {}; grand = 0.0
-    for nm in S.CHANNELS:
-        E, w = call(nm)
-        res[nm] = (E, w); grand += w.sum()
+    for nm in names:
+        out = call(nm)
+        if return_cos:
+            E, w, c = out
+            if not vector and E.size:
+                # mediator direction -> photon direction, per channel (own dp)
+                pdg, m_M, m_l, lp, nu, _g = S.CHANNELS[nm]
+                dp = S.build_onshell_models(pdg, m_M, m_l, lp, nu)["models"]["primakoff"]._dp
+                DP = _primakoff_angles(dp)
+                if DP is None:
+                    print("  WARNING: DarkPrimakoff has no smear_photon_beam; "
+                          "reporting the UNSMEARED mediator direction for %s" % nm)
+                else:
+                    c = DP.smear_photon_beam(c, E, dp, rng)
+            res[nm] = (E, w, c)
+        else:
+            E, w = out
+            res[nm] = (E, w)
+        grand += w.sum()
         ev = (E * w).sum() / w.sum() if w.sum() > 0 else 0.0
         print("  %-7s : %.4e events   <E_vis>=%.0f MeV" % (nm, w.sum(), ev * 1e3))
     print("  " + "-" * 50)

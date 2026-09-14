@@ -215,10 +215,19 @@ def build_onshell_models(parent_pdg, m_meson, m_lepton, lepton_pdg, nu_pdg):
         pdgid_neutrino=nu_pdg, pdgid_mediator=5922)   # validated vector ME
     v1_to_chi = _VP.DarkPhotonToChiDecay(
         M_V1, M_CHI, G_D, pdgid_V1=5922, pdgid_chi=5917)
+    # NUCLEON limit, matching MiniBooNE. Dutta-Kim, Table I caption: "we fit the
+    # data in the limit of nucleon (nucleus) scattering for the double-mediator
+    # scenario (the others)". That is a statement about the SCATTERING REGIME at
+    # m_V2 = 200 MeV, not about the target material, so it applies to argon exactly
+    # as it does to carbon: the momentum transfer is past the point where the
+    # nucleus recoils coherently. Coherent Ar40 would understate the chi'
+    # deflection, and hence the e+e- angular spread, the same way it did at
+    # MiniBooNE. Override with UPS_REGIME=coherent to reproduce the old numbers.
     upscatter = _VP.VectorPortalUpscatteringXS(
         M_CHI, M_CHI_PRIME, M_V2, G_D, EPSILON_2,
         pdgid_chi=5917, pdgid_chi_prime=5918,
-        nuclear_pdgid=1000180400, nuclear_mass=M_ARGON40, A=40, Z=18)  # Ar40
+        nuclear_pdgid=1000180400, nuclear_mass=M_ARGON40, A=40, Z=18,  # Ar40
+        scattering_regime=os.environ.get("UPS_REGIME", "incoherent"))
     chi_prime_decay = _VP.ChiPrimeDecay(
         M_CHI, M_CHI_PRIME, M_V1, G_D,
         pdgid_chi_prime=5918, pdgid_chi=5917, pdgid_V1=5923)

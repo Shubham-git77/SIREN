@@ -66,6 +66,31 @@ def _helm_F2(t, A):
     return (3.0 * j) ** 2 * math.exp(-(Qfm * s_skin) ** 2)
 
 
+def _t_grid(tlo, thi, n):
+    """Integration/sampling nodes in t, spaced logarithmically in Q^2 = -t.
+
+    A LINEAR grid over [tlo, thi] is wrong here and measurably so. The t-range
+    grows as ~4E^2 (11.8 GeV^2 at E = 4 GeV) while the integrand is concentrated
+    at Q^2 ~ m_Zp^2 ~ 0.002-0.007 GeV^2, so at high energy a linspace step is
+    LARGER than the whole region that carries the cross section: at E = 4 GeV,
+    n=400 linear nodes put 0.1 of a node below Q^2 = 0.0085 GeV^2. The integral
+    then collapses -- measured 0.70x the converged value at E = 1 GeV, 0.26x at
+    2 GeV, 0.015x at 4 GeV -- and the sampled angle comes out ~2x too wide.
+
+    dsigma/dQ^2 ~ Q^2/(Q^2+m_Zp^2)^2 is flat in ln Q^2 between m_Zp^2 and the
+    form-factor cutoff, so log spacing puts the nodes where the support is and
+    converges with far fewer of them.
+    """
+    q2_hi = max(-tlo, 0.0)                      # tlo is the most negative t
+    q2_lo = max(-thi, 0.0)
+    if q2_hi <= 0.0:
+        return None
+    q2_lo = max(q2_lo, q2_hi * 1e-12, 1e-16)    # floor: Q^2=0 has zero weight anyway
+    if q2_hi <= q2_lo:
+        return None
+    return -np.geomspace(q2_lo, q2_hi, n)       # back to t, descending
+
+
 class DarkPrimakoffScattering:
     """Coherent phi N -> gamma N (Eq. C2/C3).
 
@@ -148,9 +173,13 @@ class DarkPrimakoffScattering:
         tlo, thi = self._t_range(s)
         if tlo is None or thi <= tlo:
             return 0.0
-        ts = np.linspace(tlo, thi, n_t)
+        ts = _t_grid(tlo, thi, n_t)
+        if ts is None:
+            return 0.0
         vals = np.array([self._dsigma_dt(s, t) for t in ts])
-        return max(float(_TRAPZ(vals, ts)), 0.0)
+        # integrate over t with log-spaced nodes (trapz handles the uneven spacing)
+        order = np.argsort(ts)
+        return max(float(_TRAPZ(vals[order], ts[order])), 0.0)
 
     # ---- Q2 = -t convention helpers (SIREN uses Q2 as density variable) ----
     @property
@@ -441,7 +470,7 @@ class DarkPrimakoffUpsCase(_CrossSection):
 # ---------------------------------------------------------------------------
 # Outgoing-photon angle from the dark-Primakoff scatter (analytic-rate helper)
 # ---------------------------------------------------------------------------
-def sample_cos_star(dp, E, rng, nE=48, nt=160):
+def sample_cos_star(dp, E, rng, nE=48, nt=600):
     """Vectorised sample of the Primakoff opening angle cos(theta*) (photon wrt
     the incoming mediator phi) from dsigma/dt, binned in E_phi.  For a massless
     outgoing photon, cos(theta*) ~ 1 + t/(2 E^2).  dp is a DarkPrimakoffUpsCase's
@@ -461,11 +490,17 @@ def sample_cos_star(dp, E, rng, nE=48, nt=160):
         tlo, thi = dp._t_range(s)
         if tlo is None or thi <= tlo:
             continue
-        ts = np.linspace(tlo, thi, nt)
-        w = np.array([dp._dsigma_dt(s, t) for t in ts])
-        if w.sum() <= 0:
+        ts = _t_grid(tlo, thi, nt)
+        if ts is None:
             continue
-        cdf = np.cumsum(w); cdf /= cdf[-1]
+        ts = np.sort(ts)                       # ascending t for the CDF
+        w = np.array([dp._dsigma_dt(s, t) for t in ts])
+        # trapezoidal mass per interval -- with log spacing the nodes are very
+        # unevenly spaced, so cumsum of the raw weights would mis-weight them
+        seg = 0.5 * (w[1:] + w[:-1]) * np.diff(ts)
+        if seg.sum() <= 0:
+            continue
+        cdf = np.concatenate([[0.0], np.cumsum(seg)]); cdf /= cdf[-1]
         tsamp = np.interp(rng.random(int(m.sum())), cdf, ts)
         out[m] = np.clip(1.0 + tsamp / (2.0 * Eb * Eb), -1.0, 1.0)
     return out

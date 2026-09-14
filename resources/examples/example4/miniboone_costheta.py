@@ -73,6 +73,39 @@ EXCESS = DATA - BKG
 STAT = np.sqrt(DATA)                      # verified Poisson, see module docstring
 
 
+# --- error models, mirroring miniboone_data.errors() --------------------------
+# Dutta-Kim fit "with statistical and systematic uncertainties added by quadrature.
+# Here we approximate systematics in backgrounds, based on the estimates in TABLE I
+# in [3]" (arXiv:2110.11944 p.3). For E_vis those systematics are public as HEPData
+# ins1804293 table t14; for cos(theta) NOTHING is published -- that record's 15
+# tables are all E_vis, oscillation or covariance, and MiniBooNE gives no angular
+# covariance anywhere. So the angular systematic has to be carried over from the
+# E_vis block, which is the same approximation the paper describes making.
+#
+# SYS_FRAC is the background-weighted mean of the per-bin fractional background
+# systematic sqrt(diag) of that t14 background block: its 11 bins run 0.138-0.246
+# and average 0.178. Applied to this figure's background prediction per angular bin.
+# This is an ASSUMPTION, and a flat one: it carries no angular shape information,
+# because none is published. It is also uncorrelated bin-to-bin, the same
+# simplification miniboone_systematics.py documents for E_vis.
+SYS_FRAC = 0.1779
+
+
+def errors(mode="stat"):
+    """Per-bin uncertainty on the angular excess.
+
+    'stat'  Poisson on the data counts -- what the module did historically, and
+            what the module docstring warns is OVER-constraining.
+    'quad'  stat + the carried-over fractional background systematic, in
+            quadrature. Use this to match the paper's stated treatment.
+    """
+    if mode == "stat":
+        return STAT.copy()
+    if mode == "quad":
+        return np.hypot(STAT, SYS_FRAC * BKG)
+    raise ValueError("unknown error mode %r" % mode)
+
+
 def shape():
     """Excess normalised to unit sum -- for comparing against a shape prediction."""
     return EXCESS / EXCESS.sum()
@@ -86,3 +119,6 @@ if __name__ == "__main__":
     print("published       : 638.0 +/- 132.8 (incl. 150-200 MeV we do not have)")
     fwd = EXCESS[CENTRES > 0.9].sum() / EXCESS.sum()
     print("forward fraction: %.1f%% of the excess sits at cos(theta) > 0.9" % (100 * fwd))
+    print("errors          : stat %.1f total, quad %.1f total (sys = %.1f%% of bkg)"
+          % (np.sqrt((errors("stat") ** 2).sum()), np.sqrt((errors("quad") ** 2).sum()),
+             100 * SYS_FRAC))

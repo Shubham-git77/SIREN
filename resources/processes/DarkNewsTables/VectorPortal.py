@@ -81,6 +81,13 @@ def _Q2max(E, m_ups, M):
     return -t_min
 
 
+# Free-nucleon mass [GeV]. Dutta-Kim fit the DOUBLE-MEDIATOR scenario "in the
+# limit of nucleon (nucleus) scattering ... for the double-mediator scenario (the
+# others)" (arXiv:2110.11944, Table I caption): at m_V2 = 200 MeV the momentum
+# transfer is too large for the nucleus to recoil coherently.
+M_NUCLEON = 0.9383
+
+
 def _Q2min(E, m_ups, M):
     """Minimum Q2 (forward scattering)."""
     m1 = 0.0
@@ -235,10 +242,20 @@ class VectorPortalUpsCase:
         self.MA = nuclear_mass
         self.m_ups = m_chi_prime
         self.h_upscattered = 1
+        if scattering_regime not in ("coherent", "incoherent"):
+            raise ValueError("scattering_regime must be 'coherent' or 'incoherent', "
+                             "got %r" % (scattering_regime,))
         self.scattering_regime = scattering_regime
 
-        self.Ethreshold = ((m_chi_prime + nuclear_mass)**2
-                          - m_chi**2 - nuclear_mass**2) / (2.0 * nuclear_mass)
+        # The mass that actually recoils: the whole nucleus when coherent, a single
+        # free nucleon when not. It drives the recoil kinematics, the Q2 limits AND
+        # the matrix element, so it is what sets the chi' deflection -- a 0.94 GeV
+        # target recoils ~12x more than an 11.2 GeV carbon nucleus at the same Q2,
+        # and admits a far larger Q2max.
+        self.M_scat = M_NUCLEON if scattering_regime == "incoherent" else nuclear_mass
+
+        M = self.M_scat
+        self.Ethreshold = ((m_chi_prime + M)**2 - m_chi**2 - M**2) / (2.0 * M)
 
     def _dsigma_dQ2(self, E, Q2):
         """dsigma/dQ2 [cm^2/GeV^2] for chi N -> chi' N, coherent nucleus.
@@ -252,7 +269,7 @@ class VectorPortalUpsCase:
         """
         m1 = self.m_chi
         m3 = self.m_chi_prime
-        M  = self.MA
+        M  = self.M_scat          # nucleus (coherent) or free nucleon
         mV = self.m_V
 
         # lab-frame chi momentum squared (target at rest)
@@ -285,8 +302,18 @@ class VectorPortalUpsCase:
 
         # --- Eq. (B6) assembly, converted from dE_N to dQ2 -----------------
         #   dsigma/dE_N = Q_eff^2/(32 pi M p_chi^2) F^2(t) |M|^2 ; dE_N/dQ2 = 1/(2M)
-        F2 = _helm_F2(Q2, self.A)
-        Q_eff_sq = self.Z**2 if self.scattering_regime == "coherent" else 1.0
+        # Coherent: the Z protons add in AMPLITUDE (Z^2) and the nuclear charge
+        # distribution supplies the Helm form factor. Incoherent: they add in RATE
+        # (Z), and the nucleus has no form factor to give -- the target is a nucleon,
+        # point-like on this scale (q ~ 0.2 GeV against the 0.84 GeV nucleon dipole,
+        # F_N > 0.95). Both stay normalised PER CARBON NUCLEUS, so AnalyticRate's
+        # N_C * chord factor is unchanged and no caller needs editing.
+        if self.scattering_regime == "coherent":
+            F2 = _helm_F2(Q2, self.A)
+            Q_eff_sq = self.Z**2
+        else:
+            F2 = 1.0
+            Q_eff_sq = self.Z
         dsig_dQ2 = Q_eff_sq / (32.0 * math.pi * M * pchi2) * F2 * M2 / (2.0 * M)
 
         return max(0.0, dsig_dQ2) * _GEV2_TO_CM2
@@ -295,8 +322,8 @@ class VectorPortalUpsCase:
         return np.array(self._dsigma_dQ2(E, Q2))
 
     def total_xsec(self, E):
-        q2min = _Q2min(E, self.m_ups, self.MA)
-        q2max = _Q2max(E, self.m_ups, self.MA)
+        q2min = _Q2min(E, self.m_ups, self.M_scat)
+        q2max = _Q2max(E, self.m_ups, self.M_scat)
         if q2max <= q2min:
             return 0.0
         result, _ = _integrate.quad(
@@ -329,6 +356,7 @@ class VectorPortalUpscatteringXS(_CrossSection):
         nuclear_name="Ar40",
         A=40,
         Z=18,
+        scattering_regime="coherent",
     ):
         _CrossSection.__init__(self)
 
@@ -358,6 +386,7 @@ class VectorPortalUpscatteringXS(_CrossSection):
             nuclear_name=nuclear_name,
             A=A,
             Z=Z,
+            scattering_regime=scattering_regime,
         )
 
     def GetPossiblePrimaries(self):
@@ -1712,3 +1741,70 @@ def compute_chi_flux_from_dk2nu(
         list(E_centers), list(flux_vals),
         physically_normalized,
     )
+
+
+# ---------------------------------------------------------------------------
+# Upscattering deflection angle (analytic-rate helper)
+# ---------------------------------------------------------------------------
+def sample_upscatter_cos(ups, E, rng, nE=48, nq=160):
+    """Vectorised sample of cos(theta_s), the LAB angle of the outgoing chi'
+    relative to the incoming chi in chi N -> chi' N, drawn from dsigma/dQ2.
+
+    The vector analogue of DarkPrimakoff.sample_cos_star. Without it the chi'
+    is propagated along the incoming chi direction, which collapses the whole
+    e+e- angular distribution onto the beam axis.
+
+    From t = -Q2 = m1^2 + m3^2 - 2(E1 E3 - p1 p3 cos theta_s) with the nuclear
+    recoil E3 = E1 - Q2/(2M) -- the same kinematics _dsigma_dQ2 assembles.
+    Binned in E_chi, exactly as sample_cos_star bins in E_phi.
+    """
+    E = np.asarray(E, float)
+    out = np.ones_like(E)
+    if E.size == 0:
+        return out
+    m1, m3 = ups.m_chi, ups.m_chi_prime
+    M = getattr(ups, "M_scat", ups.MA)     # recoiling mass, not always the nucleus
+    edges = np.linspace(E.min(), E.max() + 1e-9, nE + 1)
+    idx = np.clip(np.digitize(E, edges) - 1, 0, nE - 1)
+    for b in range(nE):
+        m = idx == b
+        if not m.any():
+            continue
+        Eb = 0.5 * (edges[b] + edges[b + 1])
+        q2lo, q2hi = _Q2min(Eb, ups.m_ups, M), _Q2max(Eb, ups.m_ups, M)
+        if q2hi <= q2lo:
+            continue
+        # log spacing: dsigma/dQ2 ~ 1/(Q2+mV^2)^2 spans decades over the range
+        qs = np.geomspace(max(q2lo, 1e-12), q2hi, nq)
+        w = np.array([ups._dsigma_dQ2(Eb, q) for q in qs]) * qs   # * qs for d(log Q2)
+        if not np.isfinite(w).any() or w.sum() <= 0:
+            continue
+        w = np.where(np.isfinite(w) & (w > 0), w, 0.0)
+        cdf = np.cumsum(w); cdf /= cdf[-1]
+        qsamp = np.exp(np.interp(rng.random(int(m.sum())), cdf, np.log(qs)))
+        E3 = Eb - qsamp / (2.0 * M)
+        p1 = math.sqrt(max(Eb ** 2 - m1 ** 2, 0.0))
+        p3 = np.sqrt(np.maximum(E3 ** 2 - m3 ** 2, 0.0))
+        good = (E3 > m3) & (p3 > 0) & (p1 > 0)
+        cs = np.ones_like(qsamp)
+        cs[good] = ((2.0 * Eb * E3[good] - m1 ** 2 - m3 ** 2 - qsamp[good])
+                    / (2.0 * p1 * p3[good]))
+        out[m] = np.clip(cs, -1.0, 1.0)
+    return out
+
+
+def rotate_by(dirv, cos_s, rng):
+    """Rotate each unit vector in dirv by polar angle arccos(cos_s) about a
+    uniformly random azimuth. Returns the rotated unit vectors."""
+    from numpy import cos as _c, sin as _s
+    n = len(dirv)
+    arb = np.tile(np.array([0., 1., 0.]), (n, 1))
+    arb[np.abs(dirv[:, 1]) > 0.9] = np.array([1., 0., 0.])
+    xc = np.cross(dirv, arb); xc /= np.linalg.norm(xc, axis=1)[:, None]
+    yc = np.cross(dirv, xc)
+    st = np.sqrt(np.maximum(1.0 - cos_s ** 2, 0.0))
+    psi = rng.uniform(0.0, 2.0 * np.pi, size=n)
+    d = (cos_s[:, None] * dirv
+         + (st * _c(psi))[:, None] * xc
+         + (st * _s(psi))[:, None] * yc)
+    return d / np.linalg.norm(d, axis=1)[:, None]

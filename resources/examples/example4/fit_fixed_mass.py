@@ -37,8 +37,14 @@ import numpy as np
 
 os.environ.setdefault("DK2NU_FILE", "/home/shubham/nubeam12M.dk2nu.root")
 HERE = os.path.dirname(os.path.abspath(__file__)); os.chdir(HERE)
-PKG = os.environ.get("SIREN_DNT_DIR",
-                     os.path.join(HERE, "..", "..", "processes", "DarkNewsTables"))
+# EXPORT, not just read -- VectorPortal_MiniBooNE_fullchain.py resolves its own
+# _PROC_DIR from SIREN_DNT_DIR and falls back to the INSTALLED siren package when
+# it is unset, so reading the variable here would load the corrected AnalyticRate
+# alongside a months-stale VectorPortal. That is precisely the split that decides
+# whether this fit runs on the coherent or the nucleon-limit upscatter.
+PKG = os.environ.setdefault(
+    "SIREN_DNT_DIR",
+    os.path.abspath(os.path.join(HERE, "..", "..", "processes", "DarkNewsTables")))
 OUT = os.environ.get("MCMC_OUT", "output"); os.makedirs(OUT, exist_ok=True)
 
 import _vector_response as VR
