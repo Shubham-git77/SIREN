@@ -16,6 +16,10 @@ the corrected 11-bin HEPData set, but the cached response npz was guarded by a
 check on the MASS axis only. The stale 19-bin cache kept loading and killed
 mcmc_fit_vector.py with an opaque broadcast error (11 vs 19) -- the vector fit was
 simply unrunnable. `load_or_build` validates EVERY axis and rebuilds on mismatch.
+
+Beyond the axes it also validates the physics ENGINE (engine_tag) and the DETECTOR
+config plus flux file (config_tag) -- neither of which changes any axis, so neither
+could be caught by the filename or the shape check.
 """
 import os, sys, hashlib, importlib.util
 import numpy as np
@@ -39,6 +43,36 @@ def engine_tag(pkg_dir):
         if os.path.exists(p):
             h.update(open(p, "rb").read())
     h.update(os.environ.get("UPS_REGIME", "incoherent").encode())
+    return h.hexdigest()[:16]
+
+
+def config_tag(cfg_path):
+    """Fingerprint of the DETECTOR the response was simulated for.
+
+    engine_tag covers the shared physics modules, and every axis of the grid is
+    validated separately -- but nothing identified the detector config itself.
+    cfg_path was passed into build() and never recorded, and the cache filename
+    carries only the mass grid and n_dec. So pointing CFG at
+    VectorPortal_SBND_fullchain.py with the same mass grid would silently reuse a
+    MiniBooNE response: different beam, different target (CH2 vs argon, so a
+    different Z^2 and a different mass dependence), different geometry, POT and
+    efficiency -- and not one of them changes an axis. Same silent-mismatch class
+    as the 19-bin and engine-hash bugs above.
+
+    Hashing the config's CONTENT rather than just its name also invalidates the
+    cache when the detector config is edited in place (a POT or efficiency
+    change moves the rate by a factor while every axis stays put).
+
+    DK2NU_FILE is folded in for the same reason: the flux file is chosen by the
+    environment, not by the config, so BNB and NuMI runs of the same config would
+    otherwise collide. Its full path is hashed -- two flux files can share a
+    basename.
+    """
+    h = hashlib.sha1()
+    h.update(os.path.basename(cfg_path).encode())
+    if os.path.exists(cfg_path):
+        h.update(open(cfg_path, "rb").read())
+    h.update(os.path.abspath(os.environ.get("DK2NU_FILE", "")).encode())
     return h.hexdigest()[:16]
 
 
@@ -166,6 +200,14 @@ def load_or_build(path, mv2_grid, ebins, cos_edges, n_dec, win,
         if not same_engine:
             log("[resp] %s was built with engine %s, current is %s -> rebuilding"
                 % (path, d["ENGINE"] if "ENGINE" in d else "unrecorded", want_engine))
+        want_config = config_tag(cfg_path)
+        same_config = ("CONFIG" in d and str(d["CONFIG"]) == want_config)
+        if not same_config:
+            log("[resp] %s was built for detector config %s (%s), current is %s (%s)"
+                " -> rebuilding"
+                % (path, d["CONFIG"] if "CONFIG" in d else "unrecorded",
+                   d["CFGNAME"] if "CFGNAME" in d else "unrecorded",
+                   want_config, os.path.basename(cfg_path)))
         if not same_cwin:
             log("[resp] %s used angular window %s, want %s -> rebuilding"
                 % (path, d["CWIN"] if "CWIN" in d else "unrecorded", want_cwin))
@@ -178,7 +220,7 @@ def load_or_build(path, mv2_grid, ebins, cos_edges, n_dec, win,
             log("[resp] %s used cos window %s, want %s -> rebuilding"
                 % (path, d["WIN"], win))
         if (got == want and same_masses and same_bench and same_win and same_cwin
-                and has_ccnt and same_engine):
+                and has_ccnt and same_engine and same_config):
             log("[resp] reusing %s  EHIST%s" % (path, EHIST.shape))
             return (EHIST, CHIST, d["CCNT"]) if with_counts else (EHIST, CHIST)
         log("[resp] %s is STALE (have EHIST%s masses=%s, need EHIST%s matching grid)"
@@ -193,6 +235,9 @@ def load_or_build(path, mv2_grid, ebins, cos_edges, n_dec, win,
              WIN=np.asarray(win),
              CWIN=np.asarray(win if cos_win is None else cos_win),
              ENGINE=engine_tag(pkg_dir),
+             CONFIG=config_tag(cfg_path),
+             CFGNAME=os.path.basename(cfg_path),
+             FLUX=os.path.abspath(os.environ.get("DK2NU_FILE", "")),
              REGIME=os.environ.get("UPS_REGIME", "incoherent"))
     log("[resp] saved -> %s" % path)
     return (EHIST, CHIST, CCNT) if with_counts else (EHIST, CHIST)

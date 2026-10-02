@@ -67,20 +67,29 @@ def heartbeat(state):
     for the next print or checkpoint. Compare its mtime to `date` to see
     if it's stale (stuck) or fresh (actively running)."""
     os.makedirs("output", exist_ok=True)
-    tmp = os.path.join("output", "heartbeat.json.tmp")
+    # The heartbeat filename MUST be per-worker. With MPHI_ONLY row-parallelism
+    # every worker shares one output dir, and a single fixed heartbeat.json.tmp
+    # makes them race: worker A writes the tmp file, worker B replaces it, then
+    # A's os.replace dies with FileNotFoundError and takes the whole row down.
+    # That killed pseudo row 13 on the first parallel launch.
+    tag = globals().get("TAG", os.environ.get("PORTAL", "scalar"))
+    tmp = os.path.join("output", "heartbeat_%s.json.tmp" % tag)
     with open(tmp, "w") as f:
         json.dump(state, f)
-    os.replace(tmp, os.path.join("output", "heartbeat.json"))
+    os.replace(tmp, os.path.join("output", "heartbeat_%s.json" % tag))
 
 PORTAL = os.environ.get("PORTAL", "scalar")
 os.environ.setdefault("DK2NU_FILE", "/home/shubham/nubeam12M.dk2nu.root")
 HERE = os.path.dirname(os.path.abspath(__file__)); os.chdir(HERE)
-PKG  = os.environ.get(
+# EXPORT, not just read: the portal configs resolve their own _PROC_DIR from
+# SIREN_DNT_DIR and silently fall back to the INSTALLED siren package when it is
+# unset, pairing this source-tree scan with months-stale physics.
+PKG  = os.environ.setdefault(
     "SIREN_DNT_DIR",
-    os.path.join(
+    os.path.abspath(os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "..", "..", "processes", "DarkNewsTables",
-    ),
+    )),
 )
 
 def load(path, name):
@@ -131,6 +140,20 @@ N_MZP  = int(os.environ.get("N_MZP",  "4" if TEST else "30"))
 N_PROD = int(os.environ.get("N_PROD", "20" if TEST else "60"))
 NDEC   = int(os.environ.get("NDEC",   "100" if TEST else "400"))
 MPHI_GRID = np.linspace(1e-3, 100e-3, N_MPHI)          # GeV, scalar/pseudo mass
+# ---- row-parallel split (additive; default behaviour unchanged) ----
+# The (m_phi, m_Zp) forward points are independent, so a full 15x30 grid at
+# NDEC=400 (~30 s/point, ~4 h serial) parallelizes perfectly over m_phi rows.
+# MPHI_ONLY=<i> runs just row i and tags every output file with _row<i>, so N
+# workers can share one output dir; merge_brute_rows.py stitches them back into
+# the same cube layout the serial run produces. Unset -> original serial run.
+MPHI_ONLY = os.environ.get("MPHI_ONLY", "")
+if MPHI_ONLY != "":
+    _i = int(MPHI_ONLY)
+    MPHI_GRID = MPHI_GRID[_i:_i + 1]
+    N_MPHI = 1
+    TAG = "%s_row%02d" % (PORTAL, _i)
+else:
+    TAG = PORTAL
 MZP_GRID  = np.geomspace(30e-3, 200e-3, N_MZP)         # GeV, Z' mass
 PROD_GRID = np.geomspace(3e-9, 1.2e-6, N_PROD)         # MeV^-1, coupling product
 FRESH_FLUX_PER_POINT = os.environ.get("FRESH_FLUX_PER_POINT","0")=="1"
@@ -271,7 +294,7 @@ def main():
             log("  pt %d/%d  m_phi=%.1f MeV m_Zp=%.1f MeV  took=%.1fs  elapsed=%.0fmin  eta=%.0fmin  errors=%d"
                   % (done, npt, mphi*1e3, mzp*1e3, pt_dt, el/60, eta_min, n_errors))
         if (a+1)%CKPT_EVERY==0 or a==N_MPHI-1:
-            np.savez("output/brute_%s_chi2cube.npz"%PORTAL, chi2=CUBE,
+            np.savez("output/brute_%s_chi2cube.npz"%TAG, chi2=CUBE,
                      Ehist=EHIST, cosshape=COSSH, cos20=COS20, cos20_edges=COS20_EDGES,
                      cos20_win=np.array(COS20_WIN), Ebins_GeV=EBINS, cos_edges=COS_EDGES,
                      excess=EXCESS, data_err=DATA_ERR, P_ref=P_REF,
@@ -282,7 +305,7 @@ def main():
 
     # ---- marginalize to (m_Zp, product): profile over m_phi (min chi2) ----
     prof = np.nanmin(CUBE, axis=0)                      # [m_Zp, product]
-    np.savez("output/brute_%s_chi2cube.npz"%PORTAL, chi2=CUBE, prof_mZp_prod=prof,
+    np.savez("output/brute_%s_chi2cube.npz"%TAG, chi2=CUBE, prof_mZp_prod=prof,
              Ehist=EHIST, cosshape=COSSH, cos20=COS20, cos20_edges=COS20_EDGES,
                      cos20_win=np.array(COS20_WIN), Ebins_GeV=EBINS, cos_edges=COS_EDGES,
              excess=EXCESS, data_err=DATA_ERR, P_ref=P_REF,
@@ -291,7 +314,7 @@ def main():
     imin=np.unravel_index(np.nanargmin(CUBE), CUBE.shape)
     log("  BEST FIT: chi2=%.2f at m_phi=%.0f, m_Zp=%.0f MeV, product=%.2e"
           % (CUBE[imin], MPHI_GRID[imin[0]]*1e3, MZP_GRID[imin[1]]*1e3, PROD_GRID[imin[2]]))
-    log("  wrote output/brute_%s_chi2cube.npz + _region.png" % PORTAL)
+    log("  wrote output/brute_%s_chi2cube.npz + _region.png" % TAG)
     heartbeat({"stage":"done", "pid": os.getpid(), "done": npt, "total": npt,
                "updated_at": datetime.now().isoformat()})
 
@@ -309,7 +332,7 @@ def _plot_region(prof):
     ax.set_xlabel(r"$m_{Z'}$ [MeV]"); ax.set_ylabel(r"$g_\mu g_n\lambda$ [MeV$^{-1}$]")
     ax.set_title("BRUTE-FORCE re-simulating grid (%s): 68%%/95%% region\n(profiled over $m_\\phi$; full engine re-run per mass point)"%PORTAL)
     ax.legend(); ax.grid(True,which="both",alpha=0.3)
-    fig.tight_layout(); fig.savefig("output/brute_%s_region.png"%PORTAL,dpi=120)
+    fig.tight_layout(); fig.savefig("output/brute_%s_region.png"%TAG,dpi=120)
 
 if __name__ == "__main__":
     try:

@@ -33,15 +33,44 @@ import numpy as np
 from siren import _util
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ---------------------------------------------------------------------------
+# Resolve resources from the SOURCE TREE, never from site-packages.
+#
+# These scripts used to load AnalyticRate/DarkPrimakoff/VectorPortal via
+# RESOURCES, which points at the INSTALLED siren package.
+# That install is hand-synced and drifts: on 2026-09-21 it carried
+# AnalyticRate.py and DarkPrimakoff.py from 2026-07-20 and VectorPortal.py from
+# 2026-06-11, i.e. before the Dark-Primakoff t-integration fix, the measured
+# e-like efficiency, the <10 deg pair cut and the nucleon-limit upscatter.
+# A NuMI run would then have silently reported JULY-engine rates while every
+# MiniBooNE number beside it came from the corrected engine -- the same failure
+# mode as the SIREN_DNT_DIR export trap, wearing a different function name.
+#
+# SIREN_DNT_DIR is also EXPORTED here because the portal configs resolve their
+# own process directory from it and fall back to the installed package when it
+# is unset.
+# ---------------------------------------------------------------------------
+def _resources_dir():
+    """Absolute path of the repo's resources/ directory."""
+    env = os.environ.get("SIREN_DNT_DIR")
+    if env:
+        return os.path.abspath(os.path.join(env, os.pardir, os.pardir))
+    return os.path.abspath(os.path.join(HERE, os.pardir, os.pardir))
+
+
+RESOURCES = _resources_dir()
+os.environ.setdefault(
+    "SIREN_DNT_DIR", os.path.join(RESOURCES, "processes", "DarkNewsTables"))
 SA = _util.load_module("AnalyticRate", os.path.join(
-    _util.resource_package_dir(), "processes", "DarkNewsTables", "AnalyticRate.py"))
+    RESOURCES, "processes", "DarkNewsTables", "AnalyticRate.py"))
 # reuse the single-photon helpers (Primakoff opening-angle smearing) used by the
 # BNB ICARUS/SBND analytic plotters.
 from plot_sbnd_analytic import (smear_photon_beam, _get_primakoff, COLORS,
                                 mb_inwindow, SINGLE_GAMMA_EFF, SEL_FACTOR,
                                 WIN_LO, WIN_HI, MB_EXCESS)
 GEO = _util.load_module("sbn_geometry",
-                        os.path.join(_util.resource_package_dir(),
+                        os.path.join(RESOURCES,
                                      "detectors", "SBN", "SBN-v1", "sbn_geometry.py"))
 
 # portal -> (ICARUS model module, is_vector)
