@@ -26,6 +26,21 @@ MODEL per detector d:
            placeholder whose recorded band is 0.05-0.20               50%
   Bcos_d   cosmics: NOT beam-scaled, taken as fixed
 
+IN-SITU nu_mu FLUX CONSTRAINT (NUMU=1). The nu_mu CC sample is enormous and
+contains no dark-sector signal, so it measures the beam in situ and pins the
+SHARED f far better than a 5% prior -- this is the near-detector mechanism, and
+the same move that cut MiniBooNE's background error from 258 to 120.
+
+  mu_numu_d = f * N_numu_d * gnu_d        observed (Asimov) = N_numu_d
+
+CRUCIALLY it does NOT give 1/sqrt(N) precision on the flux. The nu_mu rate is
+flux x cross-section x efficiency, and ONE sample cannot separate those, so a
+nu_mu-specific nuisance gnu_d (cross-section x efficiency, ~3%) floats alongside
+f and caps how well f can be determined. With N_numu large the Poisson term is
+negligible and the constraint saturates at sigma(gnu) -- which is why MiniBooNE's
+nu_mu constraint bought a factor ~2, not a factor 10.
+gnu_d is per-detector (each has its own selection efficiency); f stays shared.
+
 Signal scales as S_d = R_d(mass) * P^2 with R_d the coupling-stripped response
 from joint_response.py. P is g_mu*g_n*Lambda for (pseudo)scalar and
 eps1*eps2*alpha_D for the vector; it cancels out of R either way.
@@ -50,6 +65,15 @@ BG = load("sbn_backgrounds.py", "bg")
 SIG_F   = float(os.environ.get("SIG_F",   "0.05"))   # shared beam normalisation
 SIG_DET = float(os.environ.get("SIG_DET", "0.02"))   # per-detector background
 SIG_EPS = float(os.environ.get("SIG_EPS", "0.50"))   # per-detector signal efficiency
+NUMU     = os.environ.get("NUMU", "0") == "1"        # use the in-situ nu_mu constraint
+SIG_NUMU = float(os.environ.get("SIG_NUMU", "0.03")) # nu_mu xsec x efficiency systematic
+# nu_mu CC sample sizes at 6.6e20 POT. These are INPUTS, not derived here: scaled
+# from this analysis's own beam backgrounds by the BNB intrinsic-nu_e fraction
+# (~0.5%), which puts SBND at O(1e6) and ICARUS at O(1e5). The result is almost
+# independent of them (the Poisson term saturates against SIG_NUMU), which the
+# scan over N_NUMU in the output demonstrates.
+N_NUMU = {"SBND":   float(os.environ.get("N_NUMU_SBND",   "1.0e6")),
+          "ICARUS": float(os.environ.get("N_NUMU_ICARUS", "1.0e5"))}
 DETS = ("SBND", "ICARUS")
 
 PORTAL = os.environ.get("PORTAL", "scalar")
@@ -60,6 +84,10 @@ for d in DETS:
     MZP = (z["mass_GeV"] if "mass_GeV" in z.files else z["mzp_GeV"]) * 1e3
     BBEAM[d] = float(sum(getattr(BG, d).values()))
     BCOS[d]  = float(BG.COSMIC_TAGGED[d])
+
+def n_pars(dets, shared_f):
+    """nuisance count: f (shared or per-det) + (dsys, eps) per det + gnu per det."""
+    return (1 if shared_f else len(dets)) + 2 * len(dets) + (len(dets) if NUMU else 0)
 
 def nll(pars, P2, idx, dets, shared_f):
     """-2lnL, Asimov (observed = background-only expectation)."""
@@ -72,6 +100,7 @@ def nll(pars, P2, idx, dets, shared_f):
         rest = pars[len(dets):]
         pen = sum(((fs[d] - 1.0) / SIG_F) ** 2 for d in dets)
     out = pen
+    gnus = rest[2 * len(dets):] if NUMU else None
     for i, d in enumerate(dets):
         dsys, eps = rest[2 * i], rest[2 * i + 1]
         S = R[d][idx] * P2 * eps
@@ -80,6 +109,12 @@ def nll(pars, P2, idx, dets, shared_f):
         mu = max(mu, 1e-9)
         out += 2.0 * (mu - obs + obs * np.log(obs / mu))
         out += ((dsys - 1.0) / SIG_DET) ** 2 + ((eps - 1.0) / SIG_EPS) ** 2
+        if NUMU:
+            gnu = gnus[i]
+            mun = max(fs[d] * N_NUMU[d] * gnu, 1e-9)
+            on = N_NUMU[d]
+            out += 2.0 * (mun - on + on * np.log(on / mun))
+            out += ((gnu - 1.0) / SIG_NUMU) ** 2
     return out
 
 def _profile(P2, idx, dets, shared_f):
@@ -92,7 +127,7 @@ def _profile(P2, idx, dets, shared_f):
     never be larger. That inequality is asserted as a self-test below.
     """
     nf = 1 if shared_f else len(dets)
-    n = nf + 2 * len(dets)
+    n = n_pars(dets, shared_f)
     bnds = [(0.2, 3.0)] * n
     fun = lambda x: nll(x, P2, idx, dets, shared_f)
     starts = []
@@ -130,8 +165,10 @@ CASES = {
 print("SBND+ICARUS joint fit, %s portal, BNB 6.6e20 POT" % PORTAL.upper())
 print("background: SBND %.0f beam + %.0f cosmic | ICARUS %.0f beam + %.0f cosmic"
       % (BBEAM["SBND"], BCOS["SBND"], BBEAM["ICARUS"], BCOS["ICARUS"]))
-print("nuisances: shared beam %.0f%%, per-det bkg %.0f%%, per-det eff %.0f%%\n"
-      % (100*SIG_F, 100*SIG_DET, 100*SIG_EPS))
+print("nuisances: shared beam %.0f%%, per-det bkg %.0f%%, per-det eff %.0f%%%s\n"
+      % (100*SIG_F, 100*SIG_DET, 100*SIG_EPS,
+         ("  + in-situ nu_mu (N=%.1e/%.1e, syst %.0f%%)"
+          % (N_NUMU["SBND"], N_NUMU["ICARUS"], 100*SIG_NUMU)) if NUMU else ""))
 # SELF-TEST. The shared-f and uncorrelated-f models are NOT nested, so one is
 # not bounded by the other: giving each detector its own independent 5% makes a
 # COMMON-MODE shift pay the penalty twice, i.e. it behaves like a shared
@@ -172,6 +209,6 @@ print("OVER-OPTIMISM if the shared beam normalisation is wrongly treated as two"
 print("independent systematics (uncorr / shared limit): %.2fx .. %.2fx (median %.2fx)"
       " -- the limit looks %.0f%% stronger than it really is."
       % (bias.min(), bias.max(), np.median(bias), 100*(1-np.median(bias))))
-np.savez("output/joint/joint_%s_limits.npz" % PORTAL, mzp_MeV=MZP,
+np.savez("output/joint/joint_%s_limits%s.npz" % (PORTAL, "_numu" if NUMU else ""), mzp_MeV=MZP,
          **{k.replace(" ", "_").replace("(", "").replace(")", ""): v for k, v in res.items()})
-print("wrote output/joint/joint_%s_limits.npz" % PORTAL)
+print("wrote output/joint/joint_%s_limits%s.npz" % (PORTAL, "_numu" if NUMU else ""))

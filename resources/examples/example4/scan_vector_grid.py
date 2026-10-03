@@ -45,8 +45,14 @@ import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
 
 os.environ.setdefault("DK2NU_FILE", "/home/shubham/nubeam12M.dk2nu.root")
 HERE = os.path.dirname(os.path.abspath(__file__)); os.chdir(HERE)
-PKG = os.environ.get("SIREN_DNT_DIR",
-                     os.path.join(HERE, "..", "..", "processes", "DarkNewsTables"))
+# EXPORT, not just read: the portal configs resolve their own _PROC_DIR from
+# SIREN_DNT_DIR and fall back to the INSTALLED siren package when it is unset.
+# That fallback pairs this source-tree scan with a months-stale VectorPortal.py
+# whose VectorPortalUpscatteringXS has no scattering_regime argument, so the
+# run dies on the first grid point. Same fix as the other example4 drivers.
+PKG = os.environ.setdefault(
+    "SIREN_DNT_DIR",
+    os.path.abspath(os.path.join(HERE, "..", "..", "processes", "DarkNewsTables")))
 OUT = os.environ.get("SCAN_OUT", "output")
 os.makedirs(OUT, exist_ok=True)
 
