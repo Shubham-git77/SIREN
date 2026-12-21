@@ -1,0 +1,45 @@
+#: table_doi: 10.17182/hepdata.114862.v3/t13
+#: name: $\nu_\mu$CC$\pi^0$ FC
+#: description: Fully contained $\nu_\mu$CC$\pi^0$ data, signal, background predictions. Events in the $\nu_e$CC selection have been removed. Note that the rightmost bin is an overflow bin, containing all events with reconstructed $\pi^0$ kinetic energy greater than 1 GeV. The background includes neutral current events, $\nu_e$CC events, $\nu_\mu$CC events without a $\pi^0$, events with a true neutrino interaction vertex outside the fiducial volume (3 cm inside the TPC active volume), and cosmic ray backgrounds. The signal includes the remaining $\nu_\mu$CC$\pi^0$ events.
+#: data_file: numuCCpi0_FC.yaml
+#: keyword reactions: NUMU CC PI0
+#: keyword phrases: Neutrino LArTPC Interactions
+Reconstructed Pi0 Kinetic Energy [GeV],Reconstructed Pi0 Kinetic Energy [GeV] LOW,Reconstructed Pi0 Kinetic Energy [GeV] HIGH,$\nu_\mu$CC$\pi^0$ FC Data [counts per bin],stat +,stat -
+0.05,0.0,0.1,1139,33.74907406137241,-33.74907406137241
+0.15000000000000002,0.1,0.2,692,26.30589287593181,-26.30589287593181
+0.25,0.2,0.3,419,20.46948949045872,-20.46948949045872
+0.35,0.3,0.4,234,15.297058540778355,-15.297058540778355
+0.45,0.4,0.5,152,12.328828005937952,-12.328828005937952
+0.55,0.5,0.6,78,8.754199999999997,-8.956199999999995
+0.6499999999999999,0.6,0.7,50,6.9985,-7.202500000000001
+0.75,0.7,0.8,40,6.254899999999999,-6.4604
+0.8500000000000001,0.8,0.9,26,5.035799999999998,-5.2453
+0.95,0.9,1.0,15,3.819700000000001,-4.038500000000001
+1.05,1.0,1.1,57,7.475700000000003,-7.679000000000002
+
+Reconstructed Pi0 Kinetic Energy [GeV],Reconstructed Pi0 Kinetic Energy [GeV] LOW,Reconstructed Pi0 Kinetic Energy [GeV] HIGH,$\nu_\mu$CC$\pi^0$ FC Unconstrained Background Prediction [counts per bin]
+0.05,0.0,0.1,268.43
+0.15000000000000002,0.1,0.2,181.14
+0.25,0.2,0.3,110.64
+0.35,0.3,0.4,69.97
+0.45,0.4,0.5,53.37
+0.55,0.5,0.6,28.87
+0.6499999999999999,0.6,0.7,18.11
+0.75,0.7,0.8,12.55
+0.8500000000000001,0.8,0.9,9.55
+0.95,0.9,1.0,5.2
+1.05,1.0,1.1,33.47
+
+Reconstructed Pi0 Kinetic Energy [GeV],Reconstructed Pi0 Kinetic Energy [GeV] LOW,Reconstructed Pi0 Kinetic Energy [GeV] HIGH,$\nu_\mu$CC$\pi^0$ FC Unconstrained Signal+Background Prediction [counts per bin]
+0.05,0.0,0.1,1052.34
+0.15000000000000002,0.1,0.2,803.87
+0.25,0.2,0.3,520.06
+0.35,0.3,0.4,297.96
+0.45,0.4,0.5,170.99
+0.55,0.5,0.6,98.57
+0.6499999999999999,0.6,0.7,52.63
+0.75,0.7,0.8,37.88
+0.8500000000000001,0.8,0.9,26.33
+0.95,0.9,1.0,14.22
+1.05,1.0,1.1,75.73
+
